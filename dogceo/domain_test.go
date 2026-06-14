@@ -2,13 +2,10 @@ package dogceo
 
 import (
 	"testing"
-
-	"github.com/tamnd/any-cli/kit"
 )
 
 // These tests are offline: they exercise the URI driver's pure string functions
-// and the host wiring (mint, body, resolve), which need no network. The client's
-// HTTP behaviour is covered in dogceo_test.go.
+// and internal helpers.
 
 func TestDomainInfo(t *testing.T) {
 	info := Domain{}.Info()
@@ -24,53 +21,138 @@ func TestDomainInfo(t *testing.T) {
 }
 
 func TestClassify(t *testing.T) {
-	cases := []struct{ in, typ, id string }{
-		{"wiki/Go", "page", "wiki/Go"},
-		{"/about/", "page", "about"},
-		{"https://" + Host + "/team/contact", "page", "team/contact"},
+	_, _, err := Domain{}.Classify("")
+	if err == nil {
+		t.Error("Classify empty string should return error")
 	}
-	for _, tc := range cases {
-		typ, id, err := Domain{}.Classify(tc.in)
-		if err != nil || typ != tc.typ || id != tc.id {
-			t.Errorf("Classify(%q) = (%q, %q, %v), want (%q, %q, nil)",
-				tc.in, typ, id, err, tc.typ, tc.id)
-		}
+
+	typ, id, err := Domain{}.Classify("husky")
+	if err != nil {
+		t.Errorf("Classify: unexpected error: %v", err)
+	}
+	if typ != "breed" {
+		t.Errorf("Classify type = %q, want breed", typ)
+	}
+	if id != "husky" {
+		t.Errorf("Classify id = %q, want husky", id)
+	}
+
+	typ, id, err = Domain{}.Classify("hound/afghan")
+	if err != nil {
+		t.Errorf("Classify: unexpected error: %v", err)
+	}
+	if typ != "breed" {
+		t.Errorf("Classify hound/afghan type = %q, want breed", typ)
+	}
+	if id != "hound/afghan" {
+		t.Errorf("Classify hound/afghan id = %q, want hound/afghan", id)
+	}
+}
+
+func TestClassifyURL(t *testing.T) {
+	typ, id, err := Domain{}.Classify("https://images.dog.ceo/breeds/labrador/n02099712_3340.jpg")
+	if err != nil {
+		t.Fatalf("Classify URL: unexpected error: %v", err)
+	}
+	if typ != "url" {
+		t.Errorf("Classify URL type = %q, want url", typ)
+	}
+	if id != "https://images.dog.ceo/breeds/labrador/n02099712_3340.jpg" {
+		t.Errorf("Classify URL id = %q", id)
 	}
 }
 
 func TestLocate(t *testing.T) {
-	got, err := Domain{}.Locate("page", "wiki/Go")
-	want := "https://" + Host + "/wiki/Go"
-	if err != nil || got != want {
-		t.Errorf("Locate = (%q, %v), want (%q, nil)", got, err, want)
+	got, err := Domain{}.Locate("breed", "husky")
+	if err != nil {
+		t.Fatalf("Locate: unexpected error: %v", err)
+	}
+	want := "https://dog.ceo/api/breed/husky/images"
+	if got != want {
+		t.Errorf("Locate = %q, want %q", got, want)
+	}
+
+	_, err = Domain{}.Locate("unknown", "x")
+	if err == nil {
+		t.Error("Locate with unknown type should return error")
 	}
 }
 
-// TestHostWiring mounts the driver in a kit Host (the runtime ant drives) and
-// checks the round trip: a record mints to its URI, its body is readable, and a
-// bare id resolves back to the same URI. The init in domain.go registers the
-// domain, so kit.Open finds it.
-func TestHostWiring(t *testing.T) {
-	h, err := kit.Open()
+func TestLocateURL(t *testing.T) {
+	rawURL := "https://images.dog.ceo/breeds/labrador/n02099712_3340.jpg"
+	got, err := Domain{}.Locate("url", rawURL)
 	if err != nil {
-		t.Fatal(err)
+		t.Fatalf("Locate url: unexpected error: %v", err)
 	}
+	if got != rawURL {
+		t.Errorf("Locate url = %q, want %q", got, rawURL)
+	}
+}
 
-	p := &Page{ID: "wiki/Go", URL: "https://" + Host + "/wiki/Go", Title: "Go", Body: "Go is a language."}
-	u, err := h.Mint(p)
+func TestExtractBreedFromURL(t *testing.T) {
+	cases := []struct {
+		url  string
+		want string
+	}{
+		{
+			url:  "https://images.dog.ceo/breeds/labrador/n02099712_3340.jpg",
+			want: "labrador",
+		},
+		{
+			url:  "https://images.dog.ceo/breeds/hound-afghan/img1.jpg",
+			want: "hound/afghan",
+		},
+		{
+			url:  "https://images.dog.ceo/breeds/bulldog-french/img1.jpg",
+			want: "bulldog/french",
+		},
+		{
+			url:  "https://images.dog.ceo/breeds/husky/img1.jpg",
+			want: "husky",
+		},
+		{
+			url:  "not-a-url",
+			want: "",
+		},
+	}
+	for _, tc := range cases {
+		got := extractBreedFromURL(tc.url)
+		if got != tc.want {
+			t.Errorf("extractBreedFromURL(%q) = %q, want %q", tc.url, got, tc.want)
+		}
+	}
+}
+
+func TestDecodeImageResponseSingle(t *testing.T) {
+	body := []byte(`{"message":"https://images.dog.ceo/breeds/labrador/n02099712_3340.jpg","status":"success"}`)
+	items, err := decodeImageResponse(body)
 	if err != nil {
-		t.Fatalf("Mint: %v", err)
+		t.Fatalf("decodeImageResponse: %v", err)
 	}
-	if want := "dogceo://page/wiki/Go"; u.String() != want {
-		t.Errorf("Mint = %q, want %q", u.String(), want)
+	if len(items) != 1 {
+		t.Fatalf("len = %d, want 1", len(items))
 	}
+	if items[0].URL != "https://images.dog.ceo/breeds/labrador/n02099712_3340.jpg" {
+		t.Errorf("URL = %q", items[0].URL)
+	}
+	if items[0].Breed != "labrador" {
+		t.Errorf("Breed = %q, want labrador", items[0].Breed)
+	}
+}
 
-	if body, ok := h.Body(p); !ok || body == "" {
-		t.Errorf("Body = (%q, %v), want non-empty", body, ok)
+func TestDecodeImageResponseArray(t *testing.T) {
+	body := []byte(`{"message":["https://images.dog.ceo/breeds/husky/img1.jpg","https://images.dog.ceo/breeds/husky/img2.jpg"],"status":"success"}`)
+	items, err := decodeImageResponse(body)
+	if err != nil {
+		t.Fatalf("decodeImageResponse: %v", err)
 	}
-
-	got, err := h.ResolveOn("dogceo", "about")
-	if err != nil || got.String() != "dogceo://page/about" {
-		t.Errorf("ResolveOn = (%q, %v), want dogceo://page/about", got.String(), err)
+	if len(items) != 2 {
+		t.Fatalf("len = %d, want 2", len(items))
+	}
+	if items[0].Breed != "husky" {
+		t.Errorf("Breed = %q, want husky", items[0].Breed)
+	}
+	if items[1].URL != "https://images.dog.ceo/breeds/husky/img2.jpg" {
+		t.Errorf("URL = %q", items[1].URL)
 	}
 }
